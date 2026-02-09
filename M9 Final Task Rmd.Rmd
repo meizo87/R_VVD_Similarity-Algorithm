@@ -1,0 +1,501 @@
+---
+title: "M9 Task"
+author: "Zahin Morshed"
+date: "2025-07-12"
+output:
+  pdf_document: default
+  word_document: default
+  html_document: default
+---
+
+```{r setup, include=FALSE}
+path <- '/Users/zahinmorshed/Documents/Sports Data Campus Tasks/M9 Task files'
+knitr::opts_knit$set(root.dir = path)
+```
+```{r}
+list.files(".") #checking to see if we are at the correct location and yes we are
+```
+
+
+##import required libraries and install if we have not already:
+```{r, wrning=FALSE, results='hide'}
+library(tidyverse)
+library(fmsb)
+library(lsa)
+library(knitr)
+library(DT)
+library(dplyr)
+
+```
+```{r}
+getwd()
+```
+
+## Read the csv file we are going to work with and select the sample(context of our analysis):
+define the function selct_players with the following arguments:
+file, encoding, position, competition, primary(boolean)
+```{r}
+# Read Data,
+data <- read.csv(
+  file = '/Users/zahinmorshed/Documents/Sports Data Campus Tasks/M9 Task files/FBREF_BigPlayers_2223.csv',
+  sep = ";",
+  encoding = 'UTF-8'
+)
+# 2. Filter by competition: La Liga, BundesLiga, Serie A, Premeir League
+data_comp <- data %>% filter( Competition %in% c("La Liga", "Premier League", "Bundesliga", "Serie A"))
+
+# 3. Filter by position: DF
+data_pos <- data_comp %>% filter(substr(Pos,1, 2) == 'DF')
+data_pos_1 <- data_comp %>% filter(grepl('DF', Pos))
+```
+
+## Now we create a function to select our sample player data
+```{r}
+select_players <- function(file, encoding, position, competition, primary) {
+  data <- read.csv(file, sep = ";", encoding = encoding)
+
+  # Filter by competition
+  if (competition != "ALL") {
+    data <- data[data$Competition %in% competition, ]
+  }
+
+  # Filter by position
+  if (primary) {
+    cat("We keep the players whose main position is:", position, "\n")
+    data <- data[substr(data$Pos, 1, 2) == position, ]
+  } else {
+    cat("We keep the players who have played as:", position, "\n")
+    data <- data[grepl(position, data$Pos), ]
+  }
+
+  return(data)
+}
+```
+
+## In our case, we will work with players whose primary position is "DF" as this is the position of Virgil Van Djik
+```{r}
+df_defenders <- select_players(
+  file = "/Users/zahinmorshed/Documents/Sports Data Campus Tasks/M9 Task files/FBREF_BigPlayers_2223.csv",
+  encoding = "UTF-8",
+  position = "DF",
+  competition = "ALL",
+  primary = TRUE)
+cat("Number of Defenders:", nrow(df_defenders))
+
+```
+```{r}
+head(df_defenders)
+```
+```{r}
+unique(df_defenders$Competition)
+```
+As we are looking for only "defenders" we will eliminate players with "DF,MF" and "DF,FW" in their positions as they will not have the correct profile for a VVD replacement. 
+```{r}
+df_defenders <- df_defenders %>%
+  filter( Pos == 'DF')
+```
+## Once we have read the file, we will narrow down the sample even further and apply further transformations by no of minutes played and age: 
+```{r}
+filter_players <- function(
+    data, metrics, pct_min_minutes, age_max){
+  # We filter data and select minutes that define our sample data
+  data_filter <- data %>%
+    filter(Min > round((pct_min_minutes*90*MP_Squad) / 100),
+           Age <= age_max) %>%
+    select(c("Player", "Squad", "Age", metrics))
+  rownames(data_filter) <- 1:nrow(data_filter)
+  return(data_filter)
+}
+```
+## Using the next line of code, we will keep the defenders who have played atleast 30% of the total minutes and who are under 27 years of age:
+## We will also list the mtrics that we will use to further filter our sample in accordance to VVD who is in primary, a ball playing centreback.
+```{r}
+list_metrics <- c(
+  "Blocks.90", "Tkl.Int.90", "Recov.90", "`TklW.90", "Int.90",
+  "AerialW.90", "Passes.", "PassesCompleted.90", "`PassesProgressive.90",
+  "LongPassesCompleted.90", "Touches.90"
+)
+df_defenders_filter <- filter_players(
+  data = df_defenders,
+  metrics = list_metrics,
+  pct_min_minutes = 30,
+  age_max = 27
+)
+```
+
+```{r}
+colnames(df_defenders) # TO check w=if we got the metrics named correctly and fix any errors in our coude
+```
+```{r}
+head(df_defenders_filter)
+```
+## Checking for any duplicate records:
+```{r}
+cat("Duplicated Players",
+    df_defenders_filter[
+      duplicated(df_defenders_filter$Player),]$Player)
+
+```
+```{r}
+df_defenders_filter <- df_defenders_filter[!duplicated(df_defenders_filter$Player), ]
+
+```
+#Removed duplcated player Julian Ryerson
+
+## In the next step, we will rename some of  our metrics:
+```{r}
+df_defenders_rename <- df_defenders_filter %>%
+  rename(`Tackles+Interceptions by 90'` = `Tkl.Int.90`,
+         `Blocks by 90'` = `Blocks.90`,
+         `Recoveries by 90'` = `Recov.90`,
+         `Tackles won by 90'` = `TklW.90`,
+         `Interceptions by 90'` = `Int.90`,
+         `Aerial Wins by 90'` = `AerialW.90`,
+         `Passes Completion%` = `Passes.`,
+         `Passes Completed By 90'` = `PassesCompleted.90`,
+         `Progressive Passes by 90'` = `PassesProgressive.90`,
+         `Long Passes Completed by 90'` = `LongPassesCompleted.90`,
+         `Touches by 90'` = `Touches.90`)
+head(df_defenders_rename)
+```
+### Now we have succesfully filtered and adapted our dataframe and we are ready to commence with the scoring calculation:
+### Scoring Calculation: Once we have selected our study sample, we calcualte a value to summarize the performance of these players known as the rating
+```{r}
+normalize <- function(x) {
+  if (is.numeric(x)) {
+    rng <- range(x, na.rm = TRUE)
+    if(diff(rng) == 0) {
+      return(rep(0, length(x)))
+      
+    } else {
+      return((x - min(x, na.rm = TRUE)) / (max(x, na.rm = TRUE)- min(x, na.rm = TRUE)))
+    }
+  } else {
+    return(x)
+  }
+}
+```
+## now we have created our normalizing function
+## we apply this function to each of the columns (from column 4 onwards) of the Dataframe : df_defenders_rename: and then create the new dataframe df_defenders_norm
+
+```{r}
+df_defenders_norm <- data.frame(df_defenders_rename)
+for (i in 4:length(df_defenders_rename)){
+  df_defenders_norm[,i] <- normalize(df_defenders_rename[, i])
+}
+summary(df_defenders_norm)
+```
+## once we have created our dataframe df_defenders_norm, we will then calcualte the final scoring for each player, first we will define the function calc_scoring and then calculate the final scoring for each player
+```{r}
+calc_scoring <- function(
+    data, weights, ind_metric, columns_return, n) {
+  # We transform each variable: transformed value * associated weight
+  for( i in ind_metric:ncol(data)){
+    data[, i] <- data[,i]*weights[i = (ind_metric-1)]
+  }
+  cat("Weights sum:", sum(weights))
+  # We calculate the scoring
+  data$`Final Score` <- rowSums(
+    data[, c(ind_metric:ncol(data))])
+  data$`Final Score` <- round(10*data$`Final Score`, 3)
+  #Order data frame by score
+  data <- data[order(-data$`Final Score`),
+               c(columns_return, "Final Score")]
+  rownames(data) <- 1:nrow(data)
+  return(data[1:n,])
+}
+```
+## to test our function we assign weights to each metric and sum must be 1. 
+```{r}
+colnames(df_defenders_norm)
+```
+```{r}
+#Confirm that the weights match the number of metric columns:
+weights <- c(0.1, 0.15, 0.1, 0.1, 0.1, 0.15, 0.05, 0.1, 0.1, 0.04, 0.01)
+
+#Calculate scores
+df_score_defenders <- calc_scoring(
+  data = df_defenders_norm,
+  weights = weights,
+  ind_metric = 4, # column no when metrics start
+  columns_return = c("Player", "Squad", "Age"),
+  n = 20
+)
+ # view result
+df_score_defenders
+```
+## We add VVD to our df
+
+```{r}
+# Correct player name
+player_to_add <- "Virgil van Dijk"
+
+# Check if player already exists
+if (!(player_to_add %in% df_defenders_filter$Player)) {
+  
+  # Subset the row and ensure column names match
+  player_row <- df_defenders[df_defenders$Player == player_to_add, ]
+  
+  # Match column names before binding
+  common_cols <- intersect(names(df_defenders_filter), names(player_row))
+  player_row <- player_row[, common_cols]
+  df_defenders_filter <- df_defenders_filter[, common_cols]
+
+  # Bind rows
+  df_defenders_filter <- rbind(df_defenders_filter, player_row)
+
+  cat("Player", player_to_add, "added to df_defenders_filter.\n")
+  
+} else {
+  cat("Player", player_to_add, "already exists in df_defenders_filter.\n")
+}
+```
+
+## we can see from the dataframe that we have a dark horse (Lucas Martinez Quarta) who has obtained the highest score based on our scoring calcualtion:
+## In the next step, we will create a simialrity_tool function for our similarity algorithm
+```{r}
+similarity_tool <- function(
+    sample, data, player, metrics,
+    metrics_rename, distance = "euclidean", n = 10) {
+  
+  # Set seed for reproducibility
+  set.seed(123)
+  
+  # Ensure player is in the sample
+  if (player %in% unique(sample$Player)) {
+    cat(paste("The player", player, "is in the analysis sample.\n"))
+    data_final <- sample
+  } else {
+    cat(paste("The player", player, "is not in the sample. Adding them.\n"))
+    data_final <- rbind(
+      sample, 
+      data[data$Player == player, c("Player", metrics)]
+    )
+  }
+  
+  # Normalize metrics
+  data_final_norm <- data_final %>% 
+    select(-Player) %>% 
+    scale()
+  rownames(data_final_norm) <- data_final$Player
+  
+  ## --- Cosine Distance ---
+  if (distance == "cosine") {
+    players_df <- t(data_final_norm)
+    sim_cosine <- cosine(players_df)
+    player_sim <- sim_cosine[, player]
+    
+    df_sim <- data.frame(Player = names(player_sim),
+                         Similarity = normalize(player_sim) * 100)
+    
+    df_sim <- df_sim[df_sim$Player != player, ]
+    df_sim <- df_sim %>% 
+      arrange(desc(Similarity)) %>%
+      slice(1:n)
+    
+  } else if (distance == "euclidean") {
+    players_df <- data_final_norm
+    rownames(players_df) <- data_final$Player  # ensure rownames match players
+    
+    mat_dist <- as.matrix(dist(players_df, method = "euclidean"))
+    
+    if (!(player %in% rownames(mat_dist))) {
+      stop(paste("Player", player, "not found in the distance matrix."))
+    }
+    
+    player_sim <- mat_dist[, player]
+    
+    df_sim <- data.frame(Player = names(player_sim),
+                         Distance = as.vector(player_sim))
+    df_sim <- df_sim[df_sim$Player != player, ]
+    
+    # Convert to similarity (scaled within p95)
+    d95 <- quantile(df_sim$Distance, 0.95)
+    df_sim$Similarity <- (1 - df_sim$Distance / d95) * 100
+    df_sim$Similarity <- pmax(0, df_sim$Similarity)  # keep positive
+    
+    df_sim <- df_sim %>%
+      arrange(desc(Similarity)) %>%
+      slice(1:n) %>%
+      select(Player, Similarity)
+  } else {
+    stop("Distance must be either 'euclidean' or 'cosine'")
+  }
+  
+  ## --- Merge with original data to retrieve metric values ---
+  data_clean <- data %>%
+    select(Player, all_of(metrics)) %>%
+    group_by(Player) %>%
+    summarise(across(everything(), mean, na.rm = TRUE)) %>%
+    rename_with(~ metrics_rename, .cols = metrics)
+  
+  final_df <- merge(df_sim, data_clean, by = "Player", all.x = TRUE)
+  final_df <- final_df[order(-final_df$Similarity), ]
+  rownames(final_df) <- 1:nrow(final_df)
+  
+  return(final_df)
+}
+```
+
+## Now we use the Euclidean distance to calculate players in our simialrity function:
+
+```{r}
+sim_VVD_EUCL <- similarity_tool(
+  sample = df_defenders_filter %>% select(-c("Squad", "Age")),
+  data = df_defenders,
+  player = "Virgil van Dijk",
+  metrics = list_metrics,
+  metrics_rename = metrics_rename,
+  distance = "euclidean",
+  n = 10
+)
+```
+```{r}
+head(sim_VVD_EUCL)
+```
+## There are very few players in the world who can have a profile like Virgil van Djik based on Euclidean Distance.
+## Now we calcualte similarity based on cosine distance:
+```{r}
+sim_VVD_COS <- similarity_tool(
+  sample = df_defenders_filter %>% select(-c("Squad", "Age")),
+  data = df_defenders,
+  player = "Virgil van Dijk",
+  metrics = list_metrics,
+  metrics_rename = metrics_rename,
+  distance = "cosine",
+  n = 10
+)
+sim_VVD_COS
+```
+# Based on our calcualtion, the most similar players are Kim Min Jae(EUC), Matthijs De Ligt(COS). We will use this two players for our graphical representation(radar chart): 
+## Next we construct the b oudary p95 and p5
+```{r}
+min_max_df <- rbind(
+  apply(df_defenders_filter[, list_metrics], 2,
+        function(x) quantile(x, probs=.95)),
+  apply(df_defenders_filter[, list_metrics], 2,
+        function(x) quantile(x, probs=.05)))
+  rownames(min_max_df) <- c("p95" , "p5")
+min_max_df
+
+```
+## Next we have to append the dataframe min_max_df each of the records are within the p5 and p95 range.
+```{r}
+players_radar <- c("Virgil van Dijk", "Kim Min-jae", "Matthijs de Ligt")
+
+#Check if the player is inside the data
+df_defenders_radar <- df_defenders_filter
+for(p in players_radar){
+  if (p %in% unique(df_defenders_filter$Player)){
+    cat(paste("The player ", p, "is in the sample analysis", "\n"))
+  } else {
+    df_defenders_radar <- rbind(
+      df_defenders_filter,
+      df_defenders[ df_defenders$Player ==p,
+                    c("Player", "Squad", "Age", list_metrics)])
+    cat(paste("The player ", p, "is not in the analysis sample. We add it"), "/n")
+  }
+}
+
+```
+
+```{r}
+#Filter data by players
+df_defenders_radar <- df_defenders_radar[
+  df_defenders_radar$Player %in% players_radar, ]
+#Check if the values are inside the [p5 and p95]
+index_metric <- 4
+for (p in players_radar){
+  df_p <- df_defenders_radar[df_defenders_radar$Player == p,]
+  for (c in colnames(df_defenders_radar)[index_metric:ncol(df_defenders_radar)])
+  {
+    value_c <- df_p[, c]
+    if(value_c < min_max_df["p5", c]){
+      df_defenders_radar[
+        df_defenders_radar$Player ==p, c] = min_max_df["p95", c]
+    }
+  }
+}
+# Create union of all data
+df_defenders_radar <- as.data.frame(df_defenders_radar)
+rownames(df_defenders_radar) <- df_defenders_radar$Player #update!
+df_final_plot <- rbind(
+  min_max_df, df_defenders_radar[, list_metrics])
+df_final_plot
+```
+```{r}
+#Check to ensure that all metrics stay within the p5 and p95
+for (metric in list_metrics) {
+  lower <- min_max_df["p5", metric]
+  upper <- min_max_df["p95", metric]
+  
+  df_final_plot[, metric] <- pmin(pmax(df_final_plot[, metric], lower), upper)
+}
+```
+## We have ensured that they are and it is time to move on to the creation of our radar chart
+```{r}
+create_radarchart <- function(data, color = color,
+                              vlabels = colnames(data), vlcex = 0.7,
+                              caxislabels = NULL, title = NULL) {
+  radarchart(
+    data, axistype = 1,
+    #Polygon
+    pcol = color, pfcol = scales::alpha(color, 0.5),
+    plwd = 2, plty = 1,
+    cgcol = "grey", cglty = 1, cglwd = 0.8,
+    #Axis
+    axislabel = "white",
+    #Labels
+    vlcex = vlcex, vlabels = vlabels,
+    caxislabels = caxislabels, title = title,
+  )
+}
+
+#Metric name in the radar plot
+metrics_name_plot <- c("Blocks/90", "Tkl+Int/90", "Recov/90",
+                       "TklW/90", "Int/90", "AerialW/90", "Passes%",
+                       "PassesCompleted/90", "PassesProgressive/90", "LongPassesCompleted/90",
+                       "Touches/90")
+
+colors_radar <- c("#00AFBB", "#f7d62d", "#8DBF8D")
+#Plot
+op<- par(mar = c(1, 2, 2, 2))
+create_radarchart(
+  data = df_final_plot,
+  color = colors_radar,
+  vlabels = metrics_name_plot
+)
+legend(
+  "bottomleft", # position of legend
+  legend = rownames(df_final_plot[-c(1, 2), ]), # name players
+  horiz = FALSE, # vertical layout
+  bty = 'n', pch = 20,
+  col = colors_radar,
+  text.col = "black", cex = 0.65, pt.cex = 1.75
+)
+title(
+  main = "VVD replacements \nDefenders, 22/23",
+  cex.main = 1, col.main = "#5D6D7E"
+)
+#Clip all values in df_final_plot within the p5 and p95 metrics:
+for(metric in colnames(min_max_df)) {
+  lower <- min_max_df["p5", metric]
+  upper <- min_max_df["p95", metric]
+  df_final_plot[, metric] <- pmin(pmax(df_final_plot[, metric], lower), upper)
+}
+```
+
+## Now we have completed our radar chart:
+##We can see that Virgil Van Dijk is better than the rest when it comes to the metrics of Tackles won/90 and Long Passes Completed/90, demonstrating his worth to Liverpool Fc and of how there are very few defenders in world football who can do what he does
+
+
+
+
+
+
+
+
+
+
+
+
