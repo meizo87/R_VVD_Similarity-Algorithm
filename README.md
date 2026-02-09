@@ -1,2 +1,18 @@
-# R_VVD_Similarity-Algorithm
-*This repository contains the R Markdown code for an applied analysis identifying defenders with similar profiles to Virgil van Dijk using FBref data (2022/23).
+## Project Overview
+
+This project presents an applied R-based analysis of football performance data, focusing on league metrics and player similarity.
+
+The analysis includes:
+- Data cleaning and aggregation
+- Exploratory analysis using tidyverse
+- Player similarity comparison (Virgil van Dijk case study)
+- Interpretation of performance metrics
+
+## Tools
+- R
+- dplyr
+- ggplot2
+
+## Outputs
+- R Markdown file with full analysis
+- Rendered PDF summarizing results and visualizations
